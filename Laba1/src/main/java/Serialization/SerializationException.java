@@ -1,21 +1,21 @@
 package Serialization;
 
 /**
- * Исключения уровня сериализации: битые/обрезанные/несовместимые по версии файлы.
- *
- * <p>Подкласс {@link Exception} (checked) — то же семейство, что и {@link java.io.IOException},
- * но с дополнительным кодом ошибки, чтобы GUI и тесты могли различать сценарии.</p>
+ * Единое исключение для всех сбоев сериализации/миграции.
  */
 public class SerializationException extends Exception {
 
     public enum ErrorCode {
-        WRONG_MAGIC          ("Неверная сигнатура файла (это не складской .bin)"),
-        UNSUPPORTED_VERSION  ("Неподдерживаемая версия формата"),
-        TRUNCATED_FILE       ("Файл обрезан / повреждён"),
-        EMPTY_FILE           ("Файл пуст"),
-        INVALID_JSON         ("JSON повреждён или не соответствует схеме"),
-        UNKNOWN_PARTY_TYPE   ("Неизвестный тип партии в данных"),
-        IO_ERROR             ("Ошибка ввода-вывода");
+        WRONG_MAGIC("Неверная сигнатура файла (это не складской .bin)"),
+        UNSUPPORTED_VERSION("Неподдерживаемая версия формата"),
+        FUTURE_VERSION("Файл из будущего: версия выше текущей"),
+        TRUNCATED_FILE("Файл обрезан / повреждён"),
+        EMPTY_FILE("Файл пуст"),
+        INVALID_JSON("JSON повреждён или не соответствует схеме"),
+        UNKNOWN_PARTY_TYPE("Неизвестный тип партии в данных"),
+        IO_ERROR("Ошибка ввода-вывода"),
+        INVALID_FIELD("Неверно заполнено поле при миграции"),
+        MIGRATION_FAILED("Ошибка миграции данных");
 
         private final String description;
         ErrorCode(String d) { this.description = d; }
