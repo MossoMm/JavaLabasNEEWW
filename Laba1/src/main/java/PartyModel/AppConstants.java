@@ -23,8 +23,9 @@ public final class AppConstants {
     public static final int MAX_ERROR_DETAILS_IN_DIALOG = 20;
 
     // --- File ---
-    public static final String CSV_EXTENSION = ".csv";
 
+    public static final String CSV_EXTENSION = ".csv";
+    public static final int MAGIC = 0x57485345;   // 'W' 'H' 'S' 'E' - 4-х-байтовая сигнатура формата
     // --- Validation messages ---
     public static final class Validation {
         private Validation() {}
@@ -40,5 +41,6 @@ public final class AppConstants {
         public static final String QTY_NOT_INTEGER_MSG   = "Количество должно быть целым числом";
         public static final String DATE_FORMAT_MSG       = "Дата должна быть в формате ГГГГ-ММ-ДД";
         public static final String DUPLICATE_MSG_FORMAT  = "Партия «%s» уже существует";
+
     }
 }
