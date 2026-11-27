@@ -8,6 +8,7 @@ import Serialization.JsonPartySerializer;
 import Serialization.PartyData;
 import Serialization.SerializationException;
 import Serialization.Serializer;
+import Serialization.Migrations.MigrationRegistry;
 import WareHouse.WareHouse;
 import WareHouse.WarehouseService;
 import WareHouse.WarehouseService.LoadSummary;
@@ -54,12 +55,12 @@ public class GUI extends Application {
     //** Data Generation Fields**/
     private Button generateButton;
     private Button cancelGenerateButton;
-    private void drawVisualiser(int[] probedIndices)
-    {
+
+    private void drawVisualiser(int[] probedIndices) {
         if (tableVisualiser == null) return;
         tableVisualiser.draw(service.getSnapshot(), probedIndices != null ? probedIndices : new int[0]);
-
     }
+
     @Override
     public void start(Stage stage) {
         stage.setTitle("Склад — учёт партий");
@@ -78,7 +79,6 @@ public class GUI extends Application {
         stage.show();
 
         refresh();
-
     }
 
     // Сборка UI
@@ -101,21 +101,34 @@ public class GUI extends Application {
         refreshButton.setOnAction(e -> refresh());
         exportButton .setOnAction(e -> exportData());
         importButton .setOnAction(e -> importData());
+
         generateButton = new Button("Генерировать 10 000");
         cancelGenerateButton = new Button("Отмена");
         cancelGenerateButton.setDisable(true);
         cancelGenerateButton.setStyle("-fx-base: #ff4444; -fx-text-fill: white;");
-
         generateButton.setOnAction(e -> startGeneration());
         cancelGenerateButton.setOnAction(e -> {
             if (generateTask != null) generateTask.cancel();
         });
 
-        return new ToolBar(loadButton, saveButton, new Separator(),
+        // ========== ЛР №4: новые кнопки с миграцией и downgrade ==========
+
+        Button importVBtn = new Button("Импорт JSON/BIN");
+        importVBtn.setOnAction(e -> PartyDialogs.chooseFormat("Импорт", "Выберите формат")
+                .ifPresent(s -> importSerialized(s)));
+
+        Button exportVBtn = new Button("Экспорт (с версией)");
+        exportVBtn.setOnAction(e -> PartyDialogs.chooseFormat("Экспорт", "Выберите формат")
+                .ifPresent(s -> exportSerializedWithDowngrade(s)));
+
+        return new ToolBar(
+                loadButton, saveButton, new Separator(),
                 exportButton, importButton, new Separator(),
+                importVBtn, exportVBtn, new Separator(),
                 addButton, editButton, deleteButton, new Separator(),
                 refreshButton, new Separator(),
-                generateButton, cancelGenerateButton);
+                generateButton, cancelGenerateButton
+        );
     }
 
     private TableView<Party> buildTable() {
@@ -156,13 +169,14 @@ public class GUI extends Application {
         bar.setPadding(new Insets(4));
         return bar;
     }
-    private Canvas buildVisualizer()
-    {
+
+    private Canvas buildVisualizer() {
         visualCanvas = new Canvas(AppConstants.WINDOW_WIDTH, 250);
         tableVisualiser = new HashTableVisual(visualCanvas);
         drawVisualiser(new int[0]);
         return visualCanvas;
     }
+
     private static String extraInfo(Party p) {
         if (p instanceof ImportParty ip) return "страна=" + ip.getCountry();
         if (p instanceof Editable)       return "—";
@@ -331,7 +345,6 @@ public class GUI extends Application {
         task.setOnSucceeded(e -> {
             setBusy(false);
             ImportResult r = task.getValue();
-            // После импорта обновляются и таблица, и визуализация структуры.
             refresh();
             drawVisualiser(new int[0]);
             String msg = "Загружено: " + r.loaded()
@@ -368,7 +381,6 @@ public class GUI extends Application {
     }
 
     // CRUD
-
     private void addParty() {
         PartyDialogs.chooseAddType().ifPresent(importMode -> {
             String title = importMode ? "Добавить импортную" : "Добавить партию";
@@ -428,6 +440,110 @@ public class GUI extends Application {
                 "CSV", "*" + AppConstants.CSV_EXTENSION));
         return fc.showSaveDialog(null);
     }
+
+    // ==================== ЛР №4: импорт с миграцией ====================
+
+    private void importSerialized(Serializer<PartyData> serializer) {
+        FileChooser fc = new FileChooser();
+        fc.getExtensionFilters().add(new FileChooser.ExtensionFilter(
+                serializer.format().toUpperCase() + " Files", "*" + serializer.extension()));
+
+        File file = fc.showOpenDialog(null);
+        if (file == null) return;
+
+        setBusy(true);
+        Task<PartyData> task = new Task<>() {
+            @Override
+            protected PartyData call() throws Exception {
+                return serializer.load(file.toPath());
+            }
+        };
+
+        task.setOnSucceeded(e -> {
+            setBusy(false);
+            PartyData data = task.getValue();
+
+            // 🔔 Диалог миграции, если файл старой версии
+            if (data.getSchemaVersion() < PartyData.CURRENT_SCHEMA_VERSION) {
+                boolean migrate = PartyDialogs.confirmMigration(
+                        data.getSchemaVersion(), PartyData.CURRENT_SCHEMA_VERSION);
+                if (!migrate) {
+                    statusLabel.setText("Импорт отменён пользователем");
+                    return;
+                }
+                try {
+                    data = MigrationRegistry.migrate(data);
+                } catch (SerializationException ex) {
+                    PartyDialogs.showError("Ошибка миграции",
+                            ex.getCode().getDescription() + ": " + ex.getMessage());
+                    return;
+                }
+            }
+
+            service.clear();
+            try {
+                for (Party p : data.toParties()) {
+                    service.addParty(p);
+                }
+            } catch (SerializationException ex) {
+                PartyDialogs.showError("Ошибка импорта", ex.getMessage());
+                return;
+            }
+            refresh();
+            drawVisualiser(new int[0]);
+            statusLabel.setText("Импортировано из " + serializer.format().toUpperCase()
+                    + " v" + data.getSchemaVersion() + ": " + data.getItems().size() + " записей");
+        });
+
+        task.setOnFailed(e -> {
+            setBusy(false);
+            Throwable ex = task.getException();
+            String msg = "Ошибка импорта";
+            if (ex instanceof SerializationException se) {
+                msg += ": " + se.getCode().getDescription();
+            } else if (ex.getMessage() != null) {
+                msg += ": " + ex.getMessage();
+            }
+            PartyDialogs.showError("Ошибка импорта", msg);
+        });
+
+        new Thread(task, "import-thread").start();
+    }
+
+
+
+    private void exportSerializedWithDowngrade(Serializer<PartyData> serializer) {
+        if (service.size() == 0) {
+            PartyDialogs.showInfo("Экспорт", "Список пуст.");
+            return;
+        }
+
+        int target = PartyDialogs.chooseTargetVersion(
+                new int[]{1, 2, PartyData.CURRENT_SCHEMA_VERSION});
+        if (target < 0) return;
+
+        if (target < PartyData.CURRENT_SCHEMA_VERSION) {
+            if (!PartyDialogs.confirmDowngrade(target)) return;
+        }
+
+        FileChooser fc = new FileChooser();
+        fc.getExtensionFilters().add(new FileChooser.ExtensionFilter(
+                serializer.format().toUpperCase() + " v" + target, "*" + serializer.extension()));
+
+        File file = fc.showSaveDialog(null);
+        if (file == null) return;
+
+        try {
+            PartyData data = PartyData.from(service.all());
+            data = MigrationRegistry.downgrade(data, target);
+            serializer.save(data, file.toPath());
+            statusLabel.setText("Экспортировано в " + serializer.format().toUpperCase()
+                    + " v" + target + ": " + data.getItems().size() + " записей");
+        } catch (IOException | SerializationException ex) {
+            PartyDialogs.showError("Ошибка экспорта", ex.getMessage());
+        }
+    }
+
     /** Data generation **/
     private void startGeneration() {
         generateButton.setDisable(true);
@@ -439,9 +555,7 @@ public class GUI extends Application {
             protected Void call() {
                 int count = 10_000;
                 for (int i = 0; i < count; i++) {
-
                     if (isCancelled()) break;
-
                     service.addParty(DataGenerator.generateRandomParty(i));
                 }
                 return null;
