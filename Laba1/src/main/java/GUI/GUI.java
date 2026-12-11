@@ -18,6 +18,7 @@ import WareHouse.WarehouseService.DeleteOutcome;
 import WareHouse.WarehouseService.ExportResult;
 import WareHouse.WarehouseService.ImportResult;
 import javafx.application.Application;
+import javafx.application.Platform;
 import javafx.collections.FXCollections;
 import javafx.collections.ObservableList;
 import javafx.concurrent.Task;
@@ -39,8 +40,8 @@ import java.util.stream.Collectors;
 
 public class GUI extends Application {
 
-    /** Единственная точка доступа к данным — сервис. */
-    private final WarehouseService service = new WarehouseService(new WareHouse());
+    /** Сервис получаем из Spring-контекста */
+    private WarehouseService service;
 
     private final ObservableList<Party> partyList = FXCollections.observableArrayList();
     private TableView<Party> table;
@@ -52,7 +53,6 @@ public class GUI extends Application {
     private Canvas visualCanvas;
     private HashTableVisual tableVisualiser;
     private Task<Void> generateTask;
-    //** Data Generation Fields**/
     private Button generateButton;
     private Button cancelGenerateButton;
 
@@ -63,6 +63,9 @@ public class GUI extends Application {
 
     @Override
     public void start(Stage stage) {
+        // Получаем сервис из Spring-контекста
+        service = PartyModel.Launcher.getSpringContext().getBean(WarehouseService.class);
+        
         stage.setTitle("Склад — учёт партий");
         BorderPane root = new BorderPane();
 
@@ -78,7 +81,24 @@ public class GUI extends Application {
         stage.setScene(new Scene(root, AppConstants.WINDOW_WIDTH, AppConstants.WINDOW_HEIGHT));
         stage.show();
 
+        // Привязываем таблицу к ObservableList для автоматического обновления
+        table.setItems(service.getObservableParties());
+        
+        // Подписка на изменения для автообновления при вызове REST API
+        service.getObservableParties().addListener((javafx.collections.ListChangeListener<Party>) change -> {
+            table.refresh();
+            drawVisualiser(new int[0]);
+            updateStats();
+        });
+
         refresh();
+    }
+
+    private void updateStats() {
+        statsLabel.setText(String.format(
+                "Записей: %d | Ёмкость: %d | Заполненность: %.1f%% | ср. пробы: put=%.2f, get=%.2f, del=%.2f",
+                service.size(), service.capacity(), service.loadFactor() * 100,
+                0.0, 0.0, 0.0));
     }
 
     // Сборка UI
@@ -110,8 +130,6 @@ public class GUI extends Application {
         cancelGenerateButton.setOnAction(e -> {
             if (generateTask != null) generateTask.cancel();
         });
-
-        // ========== ЛР №4: новые кнопки с миграцией и downgrade ==========
 
         Button importVBtn = new Button("Импорт JSON/BIN");
         importVBtn.setOnAction(e -> PartyDialogs.chooseFormat("Импорт", "Выберите формат")
@@ -220,11 +238,8 @@ public class GUI extends Application {
     }
 
     private void refresh() {
-        partyList.setAll(service.all());
-        statsLabel.setText(String.format(
-                "Записей: %d | Ёмкость: %d | Заполненность: %.1f%% | ср. пробы: put=%.2f, get=%.2f, del=%.2f",
-                service.size(), service.capacity(), service.loadFactor() * 100,
-                service.avgPutProbes(), service.avgGetProbes(), service.avgDeleteProbes()));
+        partyList.setAll(service.getObservableParties());
+        updateStats();
     }
 
     // CSV: загрузка/сохранение
@@ -385,15 +400,12 @@ public class GUI extends Application {
         PartyDialogs.chooseAddType().ifPresent(importMode -> {
             String title = importMode ? "Добавить импортную" : "Добавить партию";
             PartyDialogs.showPartyForm(title, null, importMode).ifPresent(p -> {
-                AddResult r = service.addParty(p);
-                if (r.wasDuplicate()) {
-                    PartyDialogs.showError("Дубликат",
-                            String.format(AppConstants.Validation.DUPLICATE_MSG_FORMAT, p.getArticle()));
-                    return;
+                try {
+                    service.add(p);
+                    statusLabel.setText("Добавлено: " + p.getArticle());
+                } catch (Exception ex) {
+                    PartyDialogs.showError("Ошибка добавления", ex.getMessage());
                 }
-                refresh();
-                drawVisualiser(r.probedIndices());
-                statusLabel.setText("Добавлено: " + p.getArticle() + " | пробы: " + r.probes());
             });
         });
     }
@@ -408,10 +420,12 @@ public class GUI extends Application {
         boolean importMode = p instanceof ImportParty;
         String title = importMode ? "Изменить импортную" : "Изменить партию";
         PartyDialogs.showPartyForm(title, p, importMode).ifPresent(updated -> {
-            AddResult r = service.updateParty(updated);
-            refresh();
-            drawVisualiser(r.probedIndices());
-            statusLabel.setText("Изменено: " + updated.getArticle() + " | пробы: " + r.probes());
+            try {
+                service.update(p.getArticle(), updated);
+                statusLabel.setText("Изменено: " + updated.getArticle());
+            } catch (Exception ex) {
+                PartyDialogs.showError("Ошибка изменения", ex.getMessage());
+            }
         });
     }
 
@@ -419,10 +433,12 @@ public class GUI extends Application {
         Party p = table.getSelectionModel().getSelectedItem();
         if (p == null) return;
         if (!PartyDialogs.confirmDelete(p.getArticle())) return;
-        DeleteOutcome o = service.deleteByArticle(p.getArticle());
-        refresh();
-        drawVisualiser(o.probedIndices());
-        statusLabel.setText("Удалено: " + o.article() + " | пробы: " + o.probes());
+        try {
+            service.removeByKey(p.getArticle());
+            statusLabel.setText("Удалено: " + p.getArticle());
+        } catch (Exception ex) {
+            PartyDialogs.showError("Ошибка удаления", ex.getMessage());
+        }
     }
 
     // FileChooser
@@ -438,7 +454,7 @@ public class GUI extends Application {
         FileChooser fc = new FileChooser();
         fc.getExtensionFilters().add(new FileChooser.ExtensionFilter(
                 "CSV", "*" + AppConstants.CSV_EXTENSION));
-        return fc.showSaveDialog(null);
+        return fc.showSaveFile();
     }
 
     // ==================== ЛР №4: импорт с миграцией ====================
@@ -463,7 +479,6 @@ public class GUI extends Application {
             setBusy(false);
             PartyData data = task.getValue();
 
-            // 🔔 Диалог миграции, если файл старой версии
             if (data.getSchemaVersion() < PartyData.CURRENT_SCHEMA_VERSION) {
                 boolean migrate = PartyDialogs.confirmMigration(
                         data.getSchemaVersion(), PartyData.CURRENT_SCHEMA_VERSION);
@@ -483,9 +498,9 @@ public class GUI extends Application {
             service.clear();
             try {
                 for (Party p : data.toParties()) {
-                    service.addParty(p);
+                    service.add(p);
                 }
-            } catch (SerializationException ex) {
+            } catch (Exception ex) {
                 PartyDialogs.showError("Ошибка импорта", ex.getMessage());
                 return;
             }
@@ -510,8 +525,6 @@ public class GUI extends Application {
         new Thread(task, "import-thread").start();
     }
 
-
-
     private void exportSerializedWithDowngrade(Serializer<PartyData> serializer) {
         if (service.size() == 0) {
             PartyDialogs.showInfo("Экспорт", "Список пуст.");
@@ -534,7 +547,7 @@ public class GUI extends Application {
         if (file == null) return;
 
         try {
-            PartyData data = PartyData.from(service.all());
+            PartyData data = PartyData.from(service.getObservableParties().toArray(new Party[0]));
             data = MigrationRegistry.downgrade(data, target);
             serializer.save(data, file.toPath());
             statusLabel.setText("Экспортировано в " + serializer.format().toUpperCase()
@@ -556,7 +569,9 @@ public class GUI extends Application {
                 int count = 10_000;
                 for (int i = 0; i < count; i++) {
                     if (isCancelled()) break;
-                    service.addParty(DataGenerator.generateRandomParty(i));
+                    try {
+                        service.add(DataGenerator.generateRandomParty(i));
+                    } catch (Exception ignored) {}
                 }
                 return null;
             }
